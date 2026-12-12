@@ -1,0 +1,7 @@
+services:
+  cloud-dashboard:
+    build: .
+    container_name: cloud-dashboard
+    ports:
+      - "8081:80"
+    restart: unless-stopped
