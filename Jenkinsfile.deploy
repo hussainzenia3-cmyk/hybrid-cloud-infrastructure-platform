@@ -2,21 +2,9 @@ pipeline {
     agent any
 
     parameters {
-        string(
-            name: 'REPOSITORY_URL',
-            defaultValue: 'https://github.com/docker/getting-started',
-            description: 'Public GitHub repository URL'
-        )
-        string(
-            name: 'BRANCH',
-            defaultValue: 'master',
-            description: 'Git branch'
-        )
-        string(
-            name: 'DEPLOYMENT_ID',
-            defaultValue: '1',
-            description: 'CloudSphere deployment ID'
-        )
+        string(name: 'REPOSITORY_URL', defaultValue: 'https://github.com/docker/getting-started', description: 'Public GitHub repository URL')
+        string(name: 'BRANCH', defaultValue: 'master', description: 'Git branch')
+        string(name: 'DEPLOYMENT_ID', defaultValue: '1', description: 'CloudSphere deployment ID')
     }
 
     stages {
@@ -58,7 +46,7 @@ pipeline {
             }
         }
 
-        stage('Use compatible Python base image') {
+        stage('Use Compatible Python Base Image') {
             steps {
                 sh '''
                     if grep -q 'python:alpine AS base' app/Dockerfile; then
@@ -78,7 +66,16 @@ pipeline {
             steps {
                 sh '''
                     docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
-                    docker run -d -P --name "$CONTAINER_NAME" "$IMAGE_NAME"
+                    docker run -d -P --restart unless-stopped \
+                        --name "$CONTAINER_NAME" "$IMAGE_NAME"
+
+                    sleep 3
+
+                    if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME")" != "true" ]; then
+                        docker logs "$CONTAINER_NAME"
+                        echo "Container did not remain running"
+                        exit 1
+                    fi
                 '''
             }
         }
@@ -92,16 +89,36 @@ pipeline {
                     ).trim()
 
                     if (!mapping) {
-                        error('No exposed container port found')
+                        error('No exposed application port found')
                     }
 
                     def port = mapping.tokenize(':')[-1].replaceAll('[^0-9].*', '')
 
                     if (!port) {
-                        error('Could not determine deployed application port')
+                        error('Could not determine published application port')
                     }
 
-                    env.DEPLOYED_URL = "http://10.0.2.15:${port}"
+                    sh """
+                        for attempt in \\$(seq 1 20); do
+                            CODE=\\$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:${port}/ || true)
+
+                            case "\\$CODE" in
+                                2??|3??)
+                                    echo "Application HTTP check successful: \\$CODE"
+                                    exit 0
+                                    ;;
+                            esac
+
+                            echo "Waiting for application... attempt \\$attempt/20 (HTTP \\$CODE)"
+                            sleep 2
+                        done
+
+                        docker logs "$CONTAINER_NAME"
+                        echo "Application did not return a successful HTTP response"
+                        exit 1
+                    """
+
+                    env.DEPLOYED_URL = "http://192.168.0.124:${port}"
 
                     echo "Container: ${env.CONTAINER_NAME}"
                     echo "Application URL: ${env.DEPLOYED_URL}"
@@ -121,7 +138,7 @@ pipeline {
                       -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
                       --data-urlencode "status=SUCCESS" \
                       --data-urlencode "deployedUrl=$DEPLOYED_URL" \
-                      --data-urlencode "message=Application deployed successfully" \
+                      --data-urlencode "message=Application deployed and HTTP verification successful" \
                       "http://localhost:8082/api/deployments/$DEPLOYMENT_ID/result"
                 '''
             }
