@@ -52,6 +52,13 @@ pipeline {
             }
         }
 
+        stage('Use compatible Python base image') {
+            steps {
+                sh "sed -i 's|python:alpine AS base|python:3.11-alpine AS base|' app/Dockerfile"
+                sh "grep -n 'python:.* AS base' app/Dockerfile"
+            }
+        }
+
         stage('Check Dockerfile') {
             steps {
                 script {
