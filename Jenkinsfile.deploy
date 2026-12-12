@@ -7,13 +7,11 @@ pipeline {
             defaultValue: 'https://github.com/docker/getting-started',
             description: 'Public GitHub repository URL'
         )
-
         string(
             name: 'BRANCH',
             defaultValue: 'master',
             description: 'Git branch'
         )
-
         string(
             name: 'DEPLOYMENT_ID',
             defaultValue: '1',
@@ -28,11 +26,9 @@ pipeline {
                     if (!params.REPOSITORY_URL.matches('https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\\.git)?/?')) {
                         error('Invalid GitHub repository URL')
                     }
-
                     if (!params.BRANCH.matches('[A-Za-z0-9._/-]+')) {
                         error('Invalid branch name')
                     }
-
                     if (!params.DEPLOYMENT_ID.matches('[0-9]+')) {
                         error('Invalid deployment ID')
                     }
@@ -52,13 +48,6 @@ pipeline {
             }
         }
 
-        stage('Use compatible Python base image') {
-            steps {
-                sh "sed -i 's|python:alpine AS base|python:3.11-alpine AS base|' app/Dockerfile"
-                sh "grep -n 'python:.* AS base' app/Dockerfile"
-            }
-        }
-
         stage('Check Dockerfile') {
             steps {
                 script {
@@ -66,6 +55,16 @@ pipeline {
                         error('Repository must contain a Dockerfile')
                     }
                 }
+            }
+        }
+
+        stage('Use compatible Python base image') {
+            steps {
+                sh '''
+                    if grep -q 'python:alpine AS base' app/Dockerfile; then
+                        sed -i 's|python:alpine AS base|python:3.11-alpine AS base|' app/Dockerfile
+                    fi
+                '''
             }
         }
 
@@ -96,9 +95,16 @@ pipeline {
                         error('No exposed container port found')
                     }
 
+                    def port = mapping.tokenize(':')[-1].replaceAll('[^0-9].*', '')
+
+                    if (!port) {
+                        error('Could not determine deployed application port')
+                    }
+
+                    env.DEPLOYED_URL = "http://10.0.2.15:${port}"
+
                     echo "Container: ${env.CONTAINER_NAME}"
-                    echo "Port mapping: ${mapping}"
-                    echo 'Deployment completed successfully'
+                    echo "Application URL: ${env.DEPLOYED_URL}"
                 }
             }
         }
@@ -106,11 +112,35 @@ pipeline {
 
     post {
         success {
-            echo 'CloudSphere deployment successful!'
+            withCredentials([string(
+                credentialsId: 'cloudsphere-callback-token',
+                variable: 'CALLBACK_TOKEN'
+            )]) {
+                sh '''
+                    curl -fsS -X POST \
+                      -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
+                      --data-urlencode "status=SUCCESS" \
+                      --data-urlencode "deployedUrl=$DEPLOYED_URL" \
+                      --data-urlencode "message=Application deployed successfully" \
+                      "http://localhost:8082/api/deployments/$DEPLOYMENT_ID/result"
+                '''
+            }
         }
 
         failure {
-            echo 'CloudSphere deployment failed. Check console output.'
+            withCredentials([string(
+                credentialsId: 'cloudsphere-callback-token',
+                variable: 'CALLBACK_TOKEN'
+            )]) {
+                sh '''
+                    curl -sS -X POST \
+                      -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
+                      --data-urlencode "status=FAILED" \
+                      --data-urlencode "message=Jenkins deployment failed. Check console output." \
+                      "http://localhost:8082/api/deployments/$DEPLOYMENT_ID/result" \
+                      || true
+                '''
+            }
         }
     }
 }
