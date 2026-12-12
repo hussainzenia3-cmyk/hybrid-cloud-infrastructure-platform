@@ -10,7 +10,7 @@ pipeline {
 
         string(
             name: 'BRANCH',
-            defaultValue: 'main',
+            defaultValue: 'master',
             description: 'Git branch'
         )
 
