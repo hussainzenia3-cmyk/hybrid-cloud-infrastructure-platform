@@ -1,0 +1,117 @@
+
+pipeline {
+    agent any
+
+    parameters {
+        string(
+            name: 'REPOSITORY_URL',
+            defaultValue: 'https://github.com/octocat/Hello-World',
+            description: 'Public GitHub repository URL'
+        )
+
+        string(
+            name: 'BRANCH',
+            defaultValue: 'main',
+            description: 'Git branch to deploy'
+        )
+
+        string(
+            name: 'DEPLOYMENT_ID',
+            defaultValue: '1',
+            description: 'Unique deployment ID from CloudSphere'
+        )
+    }
+
+    stages {
+
+        stage('Validate Request') {
+            steps {
+                script {
+                    if (!(params.REPOSITORY_URL ==~
+                        /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\.git)?\/?$/)) {
+                        error('Invalid GitHub repository URL')
+                    }
+
+                    if (!(params.BRANCH ==~ /^[A-Za-z0-9._\/-]+$/)) {
+                        error('Invalid branch name')
+                    }
+
+                    if (!(params.DEPLOYMENT_ID ==~ /^[0-9]+$/)) {
+                        error('Invalid deployment ID')
+                    }
+
+                    env.IMAGE_NAME = "cloudsphere-app-${params.DEPLOYMENT_ID}"
+                    env.CONTAINER_NAME = "cloudsphere-deploy-${params.DEPLOYMENT_ID}"
+                }
+            }
+        }
+
+        stage('Clone Repository') {
+            steps {
+                dir('app') {
+                    deleteDir()
+
+                    git branch: params.BRANCH,
+                        url: params.REPOSITORY_URL
+                }
+            }
+        }
+
+        stage('Check Dockerfile') {
+            steps {
+                script {
+                    if (!fileExists('app/Dockerfile')) {
+                        error('The submitted repository must contain a Dockerfile')
+                    }
+                }
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh 'docker build -t "$IMAGE_NAME" app'
+            }
+        }
+
+        stage('Deploy Container') {
+            steps {
+                sh '''
+                    docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+
+                    docker run -d -P \
+                        --name "$CONTAINER_NAME" \
+                        "$IMAGE_NAME"
+                '''
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                script {
+                    def mapping = sh(
+                        script: 'docker port "$CONTAINER_NAME" | head -n 1',
+                        returnStdout: true
+                    ).trim()
+
+                    if (!mapping) {
+                        error('Container started but no exposed port was found')
+                    }
+
+                    echo "Container: ${env.CONTAINER_NAME}"
+                    echo "Port mapping: ${mapping}"
+                    echo "Deployment completed successfully"
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CloudSphere application deployment successful!'
+        }
+
+        failure {
+            echo 'CloudSphere application deployment failed. Check the console output.'
+        }
+    }
+}
