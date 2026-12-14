@@ -1,57 +1,32 @@
 pipeline {
     agent any
 
-    parameters {
-        string(name: 'REPOSITORY_URL', defaultValue: 'https://github.com/docker/getting-started', description: 'Public GitHub repository URL')
-        string(name: 'BRANCH', defaultValue: 'master', description: 'Git branch')
-        string(name: 'DEPLOYMENT_ID', defaultValue: '1', description: 'CloudSphere deployment ID')
+    options {
+        timestamps()
+    }
+
+    environment {
+        IMAGE_NAME = "cloudsphere-app-${BUILD_NUMBER}"
+        CONTAINER_NAME = "cloudsphere-deploy-${BUILD_NUMBER}"
+        DEPLOYED_URL = ""
     }
 
     stages {
-        stage('Validate Request') {
+        stage('Checkout') {
             steps {
-                script {
-                    if (!params.REPOSITORY_URL.matches('https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\\.git)?/?')) {
-                        error('Invalid GitHub repository URL')
-                    }
-                    if (!params.BRANCH.matches('[A-Za-z0-9._/-]+')) {
-                        error('Invalid branch name')
-                    }
-                    if (!params.DEPLOYMENT_ID.matches('[0-9]+')) {
-                        error('Invalid deployment ID')
-                    }
-
-                    env.IMAGE_NAME = "cloudsphere-app-${params.DEPLOYMENT_ID}"
-                    env.CONTAINER_NAME = "cloudsphere-deploy-${params.DEPLOYMENT_ID}"
-                }
+                checkout scm
             }
         }
 
-        stage('Clone Repository') {
-            steps {
-                dir('app') {
-                    deleteDir()
-                    git branch: params.BRANCH, url: params.REPOSITORY_URL
-                }
-            }
-        }
-
-        stage('Check Dockerfile') {
-            steps {
-                script {
-                    if (!fileExists('app/Dockerfile')) {
-                        error('Repository must contain a Dockerfile')
-                    }
-                }
-            }
-        }
-
-        stage('Use Compatible Python Base Image') {
+        stage('Validate Repository') {
             steps {
                 sh '''
-                    if grep -q 'python:alpine AS base' app/Dockerfile; then
-                        sed -i 's|python:alpine AS base|python:3.11-alpine AS base|' app/Dockerfile
+                    if [ ! -f app/Dockerfile ]; then
+                        echo "Dockerfile not found in app directory"
+                        exit 1
                     fi
+
+                    echo "Dockerfile found"
                 '''
             }
         }
@@ -66,6 +41,7 @@ pipeline {
             steps {
                 sh '''
                     docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+
                     docker run -d -P --restart unless-stopped \
                         --name "$CONTAINER_NAME" "$IMAGE_NAME"
 
@@ -83,25 +59,25 @@ pipeline {
         stage('Verify Deployment') {
             steps {
                 script {
-                    def mapping = sh(
-                        script: 'docker port "$CONTAINER_NAME" | head -n 1',
+                    def port = sh(
+                        script: '''
+                            docker inspect \
+                              --format='{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' \
+                              "$CONTAINER_NAME"
+                        ''',
                         returnStdout: true
                     ).trim()
 
-                    if (!mapping) {
-                        error('No exposed application port found')
-                    }
-
-                    def port = mapping.tokenize(':')[-1].replaceAll('[^0-9].*', '')
-
-                    if (!port) {
-                        error('Could not determine published application port')
+                    if (!port || !(port ==~ /^[0-9]+$/)) {
+                        error('Could not determine the actual Docker host port')
                     }
 
                     withEnv(["APP_PORT=${port}"]) {
                         sh '''
-                            for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-                                CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${APP_PORT}/" || true)
+                            for attempt in $(seq 1 20); do
+                                CODE=$(curl -sS -o /dev/null -w '%{http_code}' \
+                                    --max-time 5 \
+                                    "http://127.0.0.1:${APP_PORT}/" || true)
 
                                 case "$CODE" in
                                     2??|3??)
@@ -110,12 +86,12 @@ pipeline {
                                         ;;
                                 esac
 
-                                echo "Waiting for application... attempt $attempt/20 (HTTP $CODE)"
+                                echo "Waiting for application... attempt $attempt/20"
                                 sleep 2
                             done
 
                             docker logs "$CONTAINER_NAME"
-                            echo "Application did not return a successful HTTP response"
+                            echo "Application verification failed"
                             exit 1
                         '''
                     }
@@ -123,6 +99,7 @@ pipeline {
                     env.DEPLOYED_URL = "http://192.168.0.124:${port}"
 
                     echo "Container: ${env.CONTAINER_NAME}"
+                    echo "Detected Docker host port: ${port}"
                     echo "Application URL: ${env.DEPLOYED_URL}"
                 }
             }
