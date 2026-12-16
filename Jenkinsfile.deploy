@@ -96,7 +96,7 @@ pipeline {
                         '''
                     }
 
-                    env.DEPLOYED_URL = "http://192.168.0.124:${port}"
+                    env.DEPLOYED_URL = "http://192.168.56.10:${port}"
 
                     echo "Container: ${env.CONTAINER_NAME}"
                     echo "Detected Docker host port: ${port}"
