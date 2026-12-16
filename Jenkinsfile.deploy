@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -5,10 +6,29 @@ pipeline {
         timestamps()
     }
 
+    parameters {
+        string(
+            name: 'REPOSITORY_URL',
+            defaultValue: 'https://github.com/docker/getting-started',
+            description: 'Git repository URL to deploy'
+        )
+
+        string(
+            name: 'BRANCH',
+            defaultValue: 'master',
+            description: 'Repository branch'
+        )
+
+        string(
+            name: 'DEPLOYMENT_ID',
+            defaultValue: '',
+            description: 'CloudSphere deployment record ID'
+        )
+    }
+
     environment {
         IMAGE_NAME = "cloudsphere-app-${BUILD_NUMBER}"
         CONTAINER_NAME = "cloudsphere-deploy-${BUILD_NUMBER}"
-        DEPLOYED_URL = ""
     }
 
     stages {
@@ -108,34 +128,64 @@ pipeline {
 
     post {
         success {
-            withCredentials([string(
-                credentialsId: 'cloudsphere-callback-token',
-                variable: 'CALLBACK_TOKEN'
-            )]) {
-                sh '''
-                    curl -fsS -X POST \
-                      -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
-                      --data-urlencode "status=SUCCESS" \
-                      --data-urlencode "deployedUrl=$DEPLOYED_URL" \
-                      --data-urlencode "message=Application deployed and HTTP verification successful" \
-                      "http://localhost:8082/api/deployments/$DEPLOYMENT_ID/result"
-                '''
+            script {
+                def deploymentId = params.DEPLOYMENT_ID?.trim()
+                def deployedUrl = env.DEPLOYED_URL?.trim()
+
+                if (!deploymentId) {
+                    error('DEPLOYMENT_ID is missing. Cannot update CloudSphere.')
+                }
+
+                if (!deployedUrl) {
+                    error('DEPLOYED_URL is missing. Cannot update CloudSphere.')
+                }
+
+                withCredentials([string(
+                    credentialsId: 'cloudsphere-callback-token',
+                    variable: 'CALLBACK_TOKEN'
+                )]) {
+                    withEnv([
+                        "CALLBACK_DEPLOYMENT_ID=${deploymentId}",
+                        "CALLBACK_DEPLOYED_URL=${deployedUrl}"
+                    ]) {
+                        sh '''
+                            curl -fsS -X POST \
+                              -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
+                              --data-urlencode "status=SUCCESS" \
+                              --data-urlencode "deployedUrl=$CALLBACK_DEPLOYED_URL" \
+                              --data-urlencode "message=Application deployed and HTTP verification successful" \
+                              "http://localhost:8082/api/deployments/$CALLBACK_DEPLOYMENT_ID/result"
+                        '''
+                    }
+                }
             }
         }
 
         failure {
-            withCredentials([string(
-                credentialsId: 'cloudsphere-callback-token',
-                variable: 'CALLBACK_TOKEN'
-            )]) {
-                sh '''
-                    curl -sS -X POST \
-                      -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
-                      --data-urlencode "status=FAILED" \
-                      --data-urlencode "message=Jenkins deployment failed. Check console output." \
-                      "http://localhost:8082/api/deployments/$DEPLOYMENT_ID/result" \
-                      || true
-                '''
+            script {
+                def deploymentId = params.DEPLOYMENT_ID?.trim()
+
+                if (deploymentId) {
+                    withCredentials([string(
+                        credentialsId: 'cloudsphere-callback-token',
+                        variable: 'CALLBACK_TOKEN'
+                    )]) {
+                        withEnv([
+                            "CALLBACK_DEPLOYMENT_ID=${deploymentId}"
+                        ]) {
+                            sh '''
+                                curl -sS -X POST \
+                                  -H "X-CloudSphere-Token: $CALLBACK_TOKEN" \
+                                  --data-urlencode "status=FAILED" \
+                                  --data-urlencode "message=Jenkins deployment failed. Check console output." \
+                                  "http://localhost:8082/api/deployments/$CALLBACK_DEPLOYMENT_ID/result" \
+                                  || true
+                            '''
+                        }
+                    }
+                } else {
+                    echo 'DEPLOYMENT_ID is missing. Skipping failure callback.'
+                }
             }
         }
     }
