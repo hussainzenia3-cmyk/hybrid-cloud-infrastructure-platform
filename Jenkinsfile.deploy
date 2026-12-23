@@ -43,6 +43,7 @@ pipeline {
                     }
 
                     git branch: params.BRANCH.trim(),
+                        credentialsId: 'github-ssh-key',
                         url: params.REPOSITORY_URL.trim()
                 }
             }
